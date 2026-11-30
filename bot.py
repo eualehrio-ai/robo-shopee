@@ -1,4 +1,6 @@
 import hashlib, html, json, os, random, time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import requests
 
 API = "https://open-api.affiliate.shopee.com.br/graphql"
@@ -9,11 +11,14 @@ TG_CHAT = os.environ["TG_CHAT_ID"]
 
 PALAVRAS = ["lençol casal", "achadinhos", "organizador casa", "kit maquiagem"]
 
-# Filtros de qualidade (pode mudar os números)
 COMISSAO_MIN = 0.08
 DESCONTO_MIN = 15
 NOTA_MIN = 4.5
 VENDAS_MIN = 50
+
+HORA_INICIO = 8    # começa às 8h
+HORA_FIM = 23      # para às 23h
+POSTADOS = "postados.json"
 
 TITULOS = [
     "🚨 ACHADINHO IMPERDÍVEL!",
@@ -28,6 +33,18 @@ CHAMADAS = [
     "👉 Corre pra pegar o seu:",
     "👉 Veja a oferta completa:",
 ]
+
+
+def deve_postar():
+    # teste manual sempre posta
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        return True
+    agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    if not (HORA_INICIO <= agora.hour < HORA_FIM):
+        return False
+    minutos = agora.hour * 60 + agora.minute - HORA_INICIO * 60
+    slot = minutos // 10
+    return slot % 5 != 4   # 4 postagens e 1 pausa de 10 min
 
 
 def shopee(query, variables):
@@ -51,7 +68,7 @@ def shopee(query, variables):
 def buscar(palavra):
     q = """query($kw:String,$n:Int){
       productOfferV2(keyword:$kw, sortType:5, page:1, limit:$n){
-        nodes{ productName priceMin priceDiscountRate ratingStar
+        nodes{ itemId productName priceMin priceDiscountRate ratingStar
                sales imageUrl offerLink commissionRate }
       }}"""
     return shopee(q, {"kw": palavra, "n": 20})["productOfferV2"]["nodes"]
@@ -80,7 +97,14 @@ def melhores():
             and num(o, "sales") >= VENDAS_MIN]
     base = boas or todos
     base.sort(key=lambda o: num(o, "commissionRate"), reverse=True)
-    return base[:8]
+    return base
+
+
+def carregar_postados():
+    try:
+        return json.load(open(POSTADOS))
+    except (FileNotFoundError, ValueError):
+        return []
 
 
 def montar(o):
@@ -120,5 +144,19 @@ def enviar(texto, foto):
     r.raise_for_status()
 
 
-oferta = random.choice(melhores())
+if not deve_postar():
+    print("Fora do horário ou na pausa. Nada a postar.")
+    raise SystemExit(0)
+
+postados = carregar_postados()
+candidatas = melhores()
+novas = [o for o in candidatas if str(o.get("itemId")) not in postados]
+if not novas:          # já postou tudo: recomeça a lista
+    postados = []
+    novas = candidatas
+
+oferta = random.choice(novas[:5])
 enviar(montar(oferta), oferta.get("imageUrl"))
+
+postados.append(str(oferta.get("itemId")))
+json.dump(postados[-300:], open(POSTADOS, "w"))
